@@ -449,14 +449,27 @@ static void drawTempLine(Display& display, const ChartScale& s, const ChartPoint
     u8g2.drawUTF8(chartPointX(s, maxIdx) - 8, max(maxy - 4, s.cY + 10), maxLabel);
 }
 
-// Синусоида положения солнца: ночная "чашка" заливается точечным паттерном
+// Синусоида положения солнца: ночная "чашка" заливается точечным паттерном.
+// Кривая растянута кусочно по реальным восходу/закату: от восхода до заката —
+// положительная полуволна sin(0..π), от заката до восхода — отрицательная.
+// Нули кривой (и границы ночной заливки) совпадают с восходом и закатом,
+// поэтому длина ночи на графике меняется по сезону: летом короткая, зимой длинная.
 static void drawSunCurve(Display& display, const ChartScale& s, const ChartPoint chart[], long sunrise, long sunset) {
     if (s.count < 2) return;
 
-    // Солнечный полдень — середина между восходом и закатом
+    // Восход/закат в часах локального времени. Берём сегодняшние значения на все
+    // 48ч графика — сдвиг на завтра составляет единицы минут, на графике не виден.
     struct tm sr = localTm(sunrise);
     struct tm ss = localTm(sunset);
-    float solarNoon = (sr.tm_hour + sr.tm_min / 60.0f + ss.tm_hour + ss.tm_min / 60.0f) / 2.0f;
+    float sunriseH = sr.tm_hour + sr.tm_min / 60.0f;
+    float sunsetH  = ss.tm_hour + ss.tm_min / 60.0f;
+
+    // Длина дня и ночи в часах. Ограничиваем, чтобы не делить на ноль при
+    // полярном дне/ночи или отсутствии данных о восходе/закате.
+    float dayLen = fmodf(sunsetH - sunriseH + 24.0f, 24.0f);
+    if (dayLen < 0.5f)  dayLen = 0.5f;
+    if (dayLen > 23.5f) dayLen = 23.5f;
+    float nightLen = 24.0f - dayLen;
 
     int amp = s.cH * 35 / 100;  // амплитуда: 35% высоты графика
     int midY = s.cY + s.cH / 2;
@@ -468,9 +481,12 @@ static void drawSunCurve(Display& display, const ChartScale& s, const ChartPoint
         struct tm tm = localTm(chart[i].dt);
         float h = tm.tm_hour + tm.tm_min / 60.0f;
 
-        // +1 в солнечный полдень, -1 в полночь
-        float phase = fmodf(h - solarNoon + 6.0f + 24.0f, 24.0f);
-        float alt = sinf(2.0f * M_PI * phase / 24.0f);
+        // Часы, прошедшие с восхода (0..24). Пока < dayLen — день, дальше — ночь.
+        // +1 в солнечный полдень, 0 на восходе/закате, -1 в солнечную полночь.
+        float sinceRise = fmodf(h - sunriseH + 24.0f, 24.0f);
+        float alt = (sinceRise <= dayLen)
+                  ?  sinf(M_PI * sinceRise / dayLen)
+                  : -sinf(M_PI * (sinceRise - dayLen) / nightLen);
         int sunY = midY - (int)(alt * amp);
         int curX = chartPointX(s, i);
 
